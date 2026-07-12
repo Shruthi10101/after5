@@ -9,6 +9,7 @@ import {
   BadgeDollarSign,
   BusFront,
   CheckCircle2,
+  ExternalLink,
   Home,
   MapPin,
   Sparkles,
@@ -58,7 +59,6 @@ function FinalPlanPage() {
     try {
       const parsedPlan =
         JSON.parse(storedPlan) as FinalPlanState;
-
       setFinalPlan(parsedPlan);
     } catch {
       setFinalPlan(null);
@@ -238,20 +238,49 @@ function DetailRow({
   label,
   value,
 }: DetailRowProps) {
+  const sourceMarker = "Source:";
+  const sourceIndex = value.lastIndexOf(sourceMarker);
+
+  const detailText =
+    sourceIndex >= 0
+      ? value.slice(0, sourceIndex).trim()
+      : value;
+
+  const sourceUrl =
+    sourceIndex >= 0
+      ? value.slice(sourceIndex + sourceMarker.length).trim()
+      : "";
+
+  const hasValidSource =
+    sourceUrl.startsWith("https://") ||
+    sourceUrl.startsWith("http://");
+
   return (
     <div className="flex items-start gap-4">
       <div className="mt-1 shrink-0">
         {icon}
       </div>
 
-      <div>
+      <div className="min-w-0">
         <p className="text-xs uppercase tracking-[0.14em] text-black/45">
           {label}
         </p>
 
         <p className="mt-1 font-medium leading-7">
-          {value}
+          {detailText}
         </p>
+
+        {hasValidSource && (
+          <a
+            href={sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 inline-flex items-center gap-1 text-sm font-semibold underline underline-offset-4"
+          >
+            Verify location
+            <ExternalLink size={14} />
+          </a>
+        )}
       </div>
     </div>
   );

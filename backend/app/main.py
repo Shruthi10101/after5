@@ -1,9 +1,12 @@
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,6 +25,10 @@ from app.schemas import (
     PreferenceResponse,
 )
 from app.services.invite_code import generate_invite_code
+
+
+ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+load_dotenv(dotenv_path=ENV_PATH)
 
 
 @asynccontextmanager
@@ -45,6 +52,25 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def get_outing_or_404(
+    outing_id: int,
+    database: Session,
+) -> Outing:
+    outing = (
+        database.query(Outing)
+        .filter(Outing.id == outing_id)
+        .first()
+    )
+
+    if outing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The outing could not be found.",
+        )
+
+    return outing
 
 
 @app.get("/")
@@ -159,19 +185,7 @@ def get_outing(
     outing_id: int,
     database: Session = Depends(get_database_session),
 ):
-    outing = (
-        database.query(Outing)
-        .filter(Outing.id == outing_id)
-        .first()
-    )
-
-    if outing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The outing could not be found.",
-        )
-
-    return outing
+    return get_outing_or_404(outing_id, database)
 
 
 @app.post(
@@ -184,17 +198,7 @@ def create_participant(
     participant_data: ParticipantCreateRequest,
     database: Session = Depends(get_database_session),
 ):
-    outing = (
-        database.query(Outing)
-        .filter(Outing.id == outing_id)
-        .first()
-    )
-
-    if outing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The outing could not be found.",
-        )
+    outing = get_outing_or_404(outing_id, database)
 
     if outing.planning_mode != "group":
         raise HTTPException(
@@ -240,17 +244,7 @@ def get_outing_participants(
     outing_id: int,
     database: Session = Depends(get_database_session),
 ):
-    outing = (
-        database.query(Outing)
-        .filter(Outing.id == outing_id)
-        .first()
-    )
-
-    if outing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The outing could not be found.",
-        )
+    get_outing_or_404(outing_id, database)
 
     return (
         database.query(Participant)
@@ -270,17 +264,7 @@ def save_preferences(
     preference_data: PreferenceCreateRequest,
     database: Session = Depends(get_database_session),
 ):
-    outing = (
-        database.query(Outing)
-        .filter(Outing.id == outing_id)
-        .first()
-    )
-
-    if outing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The outing could not be found.",
-        )
+    get_outing_or_404(outing_id, database)
 
     participant = None
 
@@ -339,7 +323,6 @@ def save_preferences(
             environment=preference_data.environment,
             energy=preference_data.energy,
         )
-
         database.add(preference)
 
     if participant is not None:
@@ -367,17 +350,7 @@ def get_preferences(
     outing_id: int,
     database: Session = Depends(get_database_session),
 ):
-    outing = (
-        database.query(Outing)
-        .filter(Outing.id == outing_id)
-        .first()
-    )
-
-    if outing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The outing could not be found.",
-        )
+    get_outing_or_404(outing_id, database)
 
     return (
         database.query(Preference)
@@ -534,55 +507,104 @@ def build_fallback_plans(
     ]
 
 
-def generate_plans_with_ai(
+def parse_json_object(raw_text: str) -> dict[str, Any]:
+    text = raw_text.strip()
+
+    if text.startswith("```"):
+        lines = text.splitlines()
+
+        if lines:
+            lines = lines[1:]
+
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+
+        text = "\n".join(lines).strip()
+
+    start_index = text.find("{")
+    end_index = text.rfind("}")
+
+    if start_index == -1 or end_index == -1:
+        raise ValueError("The AI response did not contain a JSON object.")
+
+    return json.loads(text[start_index : end_index + 1])
+
+
+def contains_real_location_details(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+
+    normalized = value.strip().lower()
+
+    return (
+        len(normalized) >= 35
+        and re.search(r"\d", normalized) is not None
+        and ("http://" in normalized or "https://" in normalized)
+    )
+
+
+def build_ai_prompt(
     outing: Outing,
     preferences: list[Preference],
-    fallback_plans: list[dict[str, str]],
-) -> list[dict[str, str]] | None:
-    api_key = os.getenv("OPENAI_API_KEY")
+) -> str:
+    preference_summary = [
+        {
+            "budget": preference.budget,
+            "transportation": preference.transportation,
+            "dietary": preference.dietary,
+            "environment": preference.environment,
+            "energy": preference.energy,
+        }
+        for preference in preferences
+    ]
 
-    if not api_key:
-        return None
+    return f"""
+You are the recommendation engine for After5, an outing planning app.
 
-    try:
-        from openai import OpenAI
+You MUST use web search before answering.
 
-        client = OpenAI(api_key=api_key)
+Search for CURRENT, REAL, PHYSICAL places in or near:
+{outing.city}, United States
 
-        preference_summary = [
-            {
-                "budget": preference.budget,
-                "transportation": preference.transportation,
-                "dietary": preference.dietary,
-                "environment": preference.environment,
-                "energy": preference.energy,
-            }
-            for preference in preferences
-        ]
-
-        prompt = f"""
-You are the recommendation layer for After5, an outing planning app.
-
-Create exactly three realistic outing plan options.
-
-Outing:
-Name: {outing.name}
-City: {outing.city}
-Date: {outing.outing_date}
-Time: {outing.outing_time}
-Notes: {outing.notes or "None"}
+Outing details:
+- Name: {outing.name}
+- Date: {outing.outing_date}
+- Time: {outing.outing_time}
+- Notes: {outing.notes or "None"}
 
 Submitted preferences:
 {json.dumps(preference_summary, indent=2)}
 
-The application has already handled hard constraints.
-Improve the fallback candidates below by making their titles,
-activities, food suggestions, and explanations more personalized.
+Create exactly three realistic outing plans.
 
-Fallback candidates:
-{json.dumps(fallback_plans, indent=2)}
+IMPORTANT REQUIREMENTS:
+1. Every plan must name one real activity place and one real food place.
+2. Every activity and food entry must include:
+   - exact business, venue, park, or attraction name
+   - full street address
+   - one short sentence describing what to do or eat
+   - a source URL used to verify the name and address
+3. Prefer locations inside {outing.city}.
+4. If there are not enough good choices inside the city, use nearby
+   locations within approximately 15 miles and clearly name the nearby city.
+5. The activity and food places in each plan must be geographically sensible.
+6. Respect budget, dietary, transportation, environment, and energy needs.
+7. Do not invent businesses, addresses, prices, or URLs.
+8. Do not claim a business will definitely be open at the outing time.
+9. Do not provide exact travel times unless a source confirms them.
+10. Tell users to confirm current hours or reservations when appropriate.
+11. Use three different activity places and three different food places.
+12. Do not use generic wording such as "a nearby café" or "a local park."
 
-Return only valid JSON in this exact structure:
+The "activity" field must use this format:
+REAL PLACE NAME — FULL STREET ADDRESS. Short description.
+Source: https://source-url
+
+The "food" field must use this format:
+REAL PLACE NAME — FULL STREET ADDRESS. Short description.
+Source: https://source-url
+
+Return ONLY valid JSON in exactly this structure:
 
 {{
   "plans": [
@@ -596,40 +618,128 @@ Return only valid JSON in this exact structure:
       "environment": "string",
       "energy_match": "string",
       "reason": "string"
+    }},
+    {{
+      "id": "plan-2",
+      "title": "string",
+      "activity": "string",
+      "food": "string",
+      "estimated_cost": "string",
+      "transportation_note": "string",
+      "environment": "string",
+      "energy_match": "string",
+      "reason": "string"
+    }},
+    {{
+      "id": "plan-3",
+      "title": "string",
+      "activity": "string",
+      "food": "string",
+      "estimated_cost": "string",
+      "transportation_note": "string",
+      "environment": "string",
+      "energy_match": "string",
+      "reason": "string"
     }}
   ]
 }}
 
-Return exactly three plans.
-Do not include markdown.
-Do not claim a specific business is open.
-Do not invent exact travel times.
+Do not include markdown or any text outside the JSON object.
 """
+
+
+def generate_plans_with_ai(
+    outing: Outing,
+    preferences: list[Preference],
+) -> list[dict[str, str]] | None:
+    api_key = os.getenv("OPENAI_API_KEY")
+
+    if not api_key:
+        print("OpenAI generation skipped: OPENAI_API_KEY is missing.")
+        return None
+
+    try:
+        from openai import OpenAI
+
+        client = OpenAI(api_key=api_key)
 
         response = client.responses.create(
             model=os.getenv(
                 "OPENAI_MODEL",
                 "gpt-4.1-mini",
             ),
-            input=prompt,
+            tools=[
+                {
+                    "type": "web_search",
+                    "search_context_size": "medium",
+                    "user_location": {
+                        "type": "approximate",
+                        "country": "US",
+                        "city": outing.city,
+                    },
+                }
+            ],
+            tool_choice="required",
+            input=build_ai_prompt(
+                outing,
+                preferences,
+            ),
         )
 
-        parsed_response: dict[str, Any] = json.loads(
+        parsed_response = parse_json_object(
             response.output_text,
         )
 
         plans = parsed_response.get("plans")
 
         if not isinstance(plans, list) or len(plans) != 3:
-            return None
+            raise ValueError(
+                "The AI response did not contain exactly three plans."
+            )
 
-        validated_plans = [
-            PlanOptionResponse.model_validate(plan).model_dump()
-            for plan in plans
-        ]
+        validated_plans: list[dict[str, str]] = []
+
+        for index, plan in enumerate(plans, start=1):
+            if not isinstance(plan, dict):
+                raise ValueError("An AI plan was not a JSON object.")
+
+            plan["id"] = f"plan-{index}"
+
+            if not contains_real_location_details(
+                plan.get("activity")
+            ):
+                raise ValueError(
+                    f"Plan {index} did not include a verified activity "
+                    "name, street address, and source URL."
+                )
+
+            if not contains_real_location_details(
+                plan.get("food")
+            ):
+                raise ValueError(
+                    f"Plan {index} did not include a verified food "
+                    "place, street address, and source URL."
+                )
+
+            validated_plan = (
+                PlanOptionResponse
+                .model_validate(plan)
+                .model_dump()
+            )
+
+            validated_plans.append(validated_plan)
+
+        print(
+            "OpenAI web search generated three "
+            "location-based outing plans."
+        )
 
         return validated_plans
-    except Exception:
+    except Exception as error:
+        print(
+            "OpenAI location generation failed: "
+            f"{type(error).__name__}: {error}"
+        )
         return None
 
 
@@ -641,17 +751,7 @@ def generate_plans(
     outing_id: int,
     database: Session = Depends(get_database_session),
 ):
-    outing = (
-        database.query(Outing)
-        .filter(Outing.id == outing_id)
-        .first()
-    )
-
-    if outing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The outing could not be found.",
-        )
+    outing = get_outing_or_404(outing_id, database)
 
     preferences = (
         database.query(Preference)
@@ -674,7 +774,6 @@ def generate_plans(
     ai_plans = generate_plans_with_ai(
         outing,
         preferences,
-        fallback_plans,
     )
 
     used_ai = ai_plans is not None

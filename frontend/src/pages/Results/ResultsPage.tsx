@@ -10,6 +10,7 @@ import {
   BadgeDollarSign,
   BusFront,
   CheckCircle2,
+  ExternalLink,
   MapPin,
   Sparkles,
   Utensils,
@@ -107,11 +108,12 @@ function ResultsPage() {
           />
 
           <h1 className="font-display mt-5 text-4xl font-semibold">
-            Building your plans...
+            Finding real places...
           </h1>
 
           <p className="mt-3 text-black/55">
-            We are comparing the submitted preferences.
+            We are searching for current locations and comparing the
+            submitted preferences.
           </p>
         </div>
       </main>
@@ -189,7 +191,7 @@ function ResultsPage() {
 
           <p className="mt-4 text-xs font-semibold uppercase tracking-[0.16em] text-black/45">
             {result.used_ai
-              ? "AI-assisted recommendations"
+              ? "AI-assisted recommendations with web-verified locations"
               : "Rule-based fallback recommendations"}
           </p>
         </div>
@@ -354,20 +356,49 @@ function DetailRow({
   label,
   value,
 }: DetailRowProps) {
+  const sourceMarker = "Source:";
+  const sourceIndex = value.lastIndexOf(sourceMarker);
+
+  const detailText =
+    sourceIndex >= 0
+      ? value.slice(0, sourceIndex).trim()
+      : value;
+
+  const sourceUrl =
+    sourceIndex >= 0
+      ? value.slice(sourceIndex + sourceMarker.length).trim()
+      : "";
+
+  const hasValidSource =
+    sourceUrl.startsWith("https://") ||
+    sourceUrl.startsWith("http://");
+
   return (
     <div className="flex items-start gap-3">
       <div className="mt-0.5 shrink-0">
         {icon}
       </div>
 
-      <div>
+      <div className="min-w-0">
         <p className="text-xs uppercase tracking-[0.14em] text-black/45">
           {label}
         </p>
 
         <p className="mt-1 text-sm font-medium leading-6">
-          {value}
+          {detailText}
         </p>
+
+        {hasValidSource && (
+          <a
+            href={sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 inline-flex items-center gap-1 text-xs font-semibold underline underline-offset-4"
+          >
+            Verify location
+            <ExternalLink size={13} />
+          </a>
+        )}
       </div>
     </div>
   );
